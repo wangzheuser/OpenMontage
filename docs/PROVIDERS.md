@@ -170,6 +170,122 @@ stable contract for them at the time of this update.
 
 ## Cloud Providers
 
+### Muse2API — Muse video
+
+`Muse2APIVideo` registers as `muse2api_video`, provider `muse2api`, with only
+model `muse-video`. The existing `video_selector` discovers it automatically;
+set both `preferred_tool="muse2api_video"` and `model="muse-video"` to force
+this route. Existing Sora tools and SDK/dependency versions are unchanged.
+
+**Configuration.** Set the service address (for example,
+`http://127.0.0.1:18610`; a trailing `/v1` is accepted) and its API key. Both
+entries are blank by default in `.env.example`:
+
+```bash
+MUSE2API_BASE_URL=
+MUSE2API_KEY=
+```
+
+Ensure `ffprobe` is available for output validation. `get_status()` checks
+configuration and local dependencies only; it does not verify service login,
+account access, or a successful real generation.
+
+**Text-to-video.** Use the registry and selector, not a direct class instance:
+
+```python
+from tools.tool_registry import registry
+
+registry.ensure_discovered()
+result = registry.get("video_selector").execute({
+    "preferred_tool": "muse2api_video",
+    "model": "muse-video",
+    "operation": "text_to_video",
+    "prompt": "A slow camera move over a sunlit mountain lake",
+    "duration": "6",
+    "aspect_ratio": "16:9",
+    "output_path": "projects/muse-demo/assets/video/lake.mp4",
+})
+```
+
+`output_path` is required and must end in `.mp4`. `duration` or its alias
+`seconds` accepts a positive integer or digit string, defaults to `6`, and
+conflicting values raise an error. `aspect_ratio` accepts `16:9` or `9:16`;
+`size` may supply a matching `WxH` hint (for example, `1280x720` for `16:9`).
+Duration and dimensions are prompt hints, not hard output controls;
+`resolution` and `extra` are hints too; results include `requested_specs` and
+`spec_warnings` to record requested duration/dimensions/aspect ratio and any
+differences from the probed output.
+
+**Reference inputs.** Supported operations are `text_to_video`,
+`image_to_video`, `reference_to_video`, and `video_to_video_reference`.
+Use the standard fields below with the same explicit tool/model selection:
+
+| Media | Local inputs | URL inputs | Request JSON |
+|-------|--------------|------------|--------------|
+| Images | `reference_image_path`, `reference_image_paths` | `reference_image_url`, `reference_image_urls` | `images` |
+| Videos | `reference_video_path`, `reference_video_paths` | `reference_video_url`, `reference_video_urls` | `videos` |
+| Audio | `reference_audio_paths` | `reference_audio_urls` | `audios` |
+
+Local files become DataURLs without fal.ai uploads; the adapter normalizes an
+`image_url` alias internally but omits it from its schema to avoid selector
+uploads. The combined
+limit is 10 reference assets, with known sizes capped at 40 MiB each and
+100 MiB total. The service separately validates URL asset sizes. For example,
+after placing the image and audio files at these paths:
+
+```python
+reference_result = registry.get("video_selector").execute({
+    "preferred_tool": "muse2api_video",
+    "model": "muse-video",
+    "operation": "reference_to_video",
+    "prompt": "Animate the reference scene with gentle movement",
+    "reference_image_paths": ["projects/muse-demo/assets/images/scene.png"],
+    "reference_audio_paths": ["projects/muse-demo/assets/audio/mood.wav"],
+    "output_path": "projects/muse-demo/assets/video/reference.mp4",
+})
+```
+
+**Resume instead of resubmitting.** A job record defaults to
+`Path(str(output_path) + ".muse2api-job.json")`; set `job_path` to choose an
+explicit checkpoint. An existing record resumes by default to prevent duplicate
+submissions. Waiting or download failures return `resume_job` and `job_path`.
+Pass the returned payload back through the selector, or reuse the same
+`output_path` and existing `job_path`:
+
+```python
+if not result.success and result.data.get("resume_job"):
+    resumed = registry.get("video_selector").execute({
+        "preferred_tool": "muse2api_video",
+        "model": "muse-video",
+        "output_path": "projects/muse-demo/assets/video/lake.mp4",
+        "resume_job": result.data["resume_job"],
+    })
+```
+
+Resume validates the service address, `provider`, `model`, `task_id`, and
+`input_hash` across disk and explicit checkpoints, with the disk record
+authoritative; without `prompt`, only runtime options and an unchanged `model`
+are accepted, while generation inputs (such as `duration`, references, or
+`operation`) require the original `prompt` and complete original inputs for
+fingerprint verification. Recovery only queries
+and downloads the existing task; it does not reread the original reference
+files or submit a new generation. `timeout_seconds` defaults to `900` and
+`poll_interval_seconds` to `5` (minimum `0.1`). The tool waits on `queued`,
+`processing`, and `in_progress`, then downloads using an authenticated
+`GET /v1/videos/{id}/content` into a `.part` file, validates it with `ffprobe`,
+and atomically replaces the destination.
+
+The create POST is sent once, without redirects or automatic retries. A submit
+with no task ID is uncertain: the checkpoint is retained and blocks automatic
+resubmission until you manually reconcile the service's tasks. This is local
+checkpoint recovery, not a guarantee of server-side idempotency or task
+survival across service restarts. The first version has no result cache,
+cancellation, SSE, webhooks, or video editing, and makes no guarantee of strict
+first/last frames or native audio. Unknown costs are reported as
+`cost_usd=null`, `cost_status=unquoted`, never zero.
+
+---
+
 ### xAI — Grok Image + Video
 
 > **Best if you want one provider for image edits and reference-conditioned short video.** Grok covers both image generation/editing and video generation under one key.
